@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: MIT
+name: CI
+
+on:
+  push:
+    branches:
+      - meshew
+  pull_request:
+    branches:
+      - meshew
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - macos-26
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build qt6-base-dev libqt6widgets6 libgl1-mesa-dev libglu1-mesa-dev
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: brew install cmake ninja qt@6
+
+      - name: Configure Linux
+        if: runner.os == 'Linux'
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release 2>&1 | tee configure.log
+
+      - name: Configure macOS
+        if: runner.os == 'macOS'
+        run: |
+          unset CMAKE_OSX_DEPLOYMENT_TARGET FEMM_MACOS_MIN
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt@6)" 2>&1 | tee configure.log
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Verify Linux executables
+        if: runner.os == 'Linux'
+        run: |
+          if grep -q 'Qt6 not found' configure.log; then
+            echo 'Qt6 was not found; the GUI was not built.'
+            exit 1
+          fi
+          for exe in femm_gui femm_headless fkn belasolv hsolv csolv lua4; do
+            if [ ! -x "build/bin/$exe" ]; then
+              echo "Missing executable: build/bin/$exe"
+              exit 1
+            fi
+          done
+
+      - name: Verify macOS executables
+        if: runner.os == 'macOS'
+        run: |
+          if grep -q 'Qt6 not found' configure.log; then
+            echo 'Qt6 was not found; the GUI was not built.'
+            exit 1
+          fi
+          for exe in femm_headless fkn belasolv hsolv csolv lua4; do
+            if [ ! -x "build/bin/$exe" ]; then
+              echo "Missing executable: build/bin/$exe"
+              exit 1
+            fi
+          done
+          gui="build/bin/femm_gui.app/Contents/MacOS/femm_gui"
+          if [ ! -x "$gui" ]; then
+            echo "Missing executable: $gui"
+            exit 1
+          fi
