@@ -798,13 +798,28 @@ TOO_NEW=$(
 )
 if [ -n "$TOO_NEW" ]; then
     if [ "$QT_FLAVOUR" = homebrew ]; then
-        # Expected: Homebrew's bottles are built for this macOS only. Rather
-        # than ship a plist that lies, declare what the bundle actually needs
-        # -- the highest minimum found -- and say so. Our own code was still
-        # compiled for $MACOS_MIN, which is harmless.
-        HB_MIN=$(printf '%s\n' "$TOO_NEW" | awk '{print $NF}' | sort -V | tail -1)
+        # Homebrew bottles are poured from the build farm, whose macOS can be
+        # NEWER than this machine's; a bottle then declares the farm's version
+        # as its minimum (found 2026-12-30: 27.2 farm bottles on a 27.0.1
+        # machine). Raising the plist to the highest dylib minimum made such
+        # a bundle unlaunchable on the very machine that built it: LaunchServices
+        # enforces LSMinimumSystemVersion, so `open` failed with -10825 while
+        # the direct executable ran (dyld does not hard-refuse a dylib's
+        # declared minimum). So declare the highest minimum found, but never
+        # above this machine's own macOS -- a bundle that runs here must also
+        # open here. Our own code was still compiled for $MACOS_MIN, which is
+        # harmless.
+        BOTTLE_MAX=$(printf '%s\n' "$TOO_NEW" | awk '{print $NF}' | sort -V | tail -1)
+        HOST_MIN=$(sw_vers -productVersion)
+        if [ "$(printf '%s\n%s\n' "$BOTTLE_MAX" "$HOST_MIN" | sort -V | tail -1)" != "$BOTTLE_MAX" ]; then
+            echo "  NOTE: the Homebrew bottles declare macOS $BOTTLE_MAX, newer than this machine ($HOST_MIN);"
+            echo "        capping the declared minimum at this machine's macOS."
+            HB_MIN="$HOST_MIN"
+        else
+            HB_MIN="$BOTTLE_MAX"
+        fi
         /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion $HB_MIN" "$APP/Contents/Info.plist"
-        echo "  Homebrew build: $(printf '%s\n' "$TOO_NEW" | wc -l | tr -d ' ') dylibs need macOS $HB_MIN (this machine's bottles);"
+        echo "  Homebrew build: $(printf '%s\n' "$TOO_NEW" | wc -l | tr -d ' ') dylibs declare up to macOS $BOTTLE_MAX;"
         echo "  Info.plist now declares LSMinimumSystemVersion $HB_MIN. This bundle is for this Mac;"
         echo "  build with the official Qt to ship:  FEMM_QT=official ./macos_build.sh clean"
         MACOS_MIN="$HB_MIN"
