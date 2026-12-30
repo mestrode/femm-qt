@@ -335,18 +335,129 @@ else()
     message(STATUS "Qt6 not found — building headless only")
 endif()
 
-# --- Tangle mesher (MIT, self-contained: tangle + float256) ---
-# tangle uses only float256 (no complex/spars), so tangle_lib has no
-# femm_common dependency. Its PUBLIC include exports tangle_mesh.h/float256.h.
-add_library(tangle_lib STATIC
-    "${TANGLE_DIR}/tangle.cpp"
-    "${TANGLE_DIR}/float256.cpp"
-)
-target_include_directories(tangle_lib PUBLIC "${TANGLE_DIR}")
-target_compile_definitions(tangle_lib PRIVATE TANGLE_AS_LIBRARY)
-target_compile_options(tangle_lib PRIVATE -Wall
-    -Wno-unused-variable -Wno-sign-compare -Wno-write-strings
-)
+# --- Mesher backend: meshew (default) or vendored tangle (fallback) ----
+# One boolean option selects the mesher behind the unchanged tangle_lib
+# compatibility target. The default, OFF, is meshew: the Rust port of
+# tangle 0.4.30, consumed through its C-ABI mirror meshew-capi (a C++ shim
+# over the C exports; the tangle_mesh.h the host includes is the compatible
+# header from the meshew checkout). FEMM_TANGLE=ON builds the vendored
+# tangle/ sources instead and needs neither Rust nor a meshew checkout --
+# the fallback for bisecting a mesher problem and for building without a
+# Rust toolchain, until tangle is removed after an incident-free release.
+option(FEMM_TANGLE "Build the vendored tangle mesher instead of meshew" OFF)
+
+if(FEMM_TANGLE)
+    # tangle uses only float256 (no complex/spars), so tangle_lib has no
+    # femm_common dependency. Its PUBLIC include exports tangle_mesh.h/
+    # float256.h.
+    add_library(tangle_lib STATIC
+        "${TANGLE_DIR}/tangle.cpp"
+        "${TANGLE_DIR}/float256.cpp"
+    )
+    target_include_directories(tangle_lib PUBLIC "${TANGLE_DIR}")
+    target_compile_definitions(tangle_lib PRIVATE TANGLE_AS_LIBRARY)
+    target_compile_options(tangle_lib PRIVATE -Wall
+        -Wno-unused-variable -Wno-sign-compare -Wno-write-strings
+    )
+    message(STATUS "Mesher backend: tangle (vendored fallback)")
+else()
+    # ---- The meshew leg: verify the checkout, then wire the shim ---------
+    # MESHEW_DIR and MESHEW_NATIVE_LIBS come from the initial cache that
+    # tools/prepare-meshew.sh writes (build/meshew-cache.cmake, consumed
+    # with `cmake -C`). CMake re-verifies here: git, the pin, the remote,
+    # the HEAD and the staticlib. A wrong or stale checkout fails the
+    # configure -- there is no silent tangle fallback.
+    if(NOT DEFINED MESHEW_DIR OR MESHEW_DIR STREQUAL "")
+        message(FATAL_ERROR
+            "[meshew] MESHEW_DIR is not set. Run tools/prepare-meshew.sh "
+            "(it writes build/meshew-cache.cmake) and configure with "
+            "cmake -C build/meshew-cache.cmake, or set MESHEW_DIR.")
+    endif()
+    if(NOT GIT_EXECUTABLE)
+        message(FATAL_ERROR
+            "[meshew] git is required to verify the meshew checkout.")
+    endif()
+    if(NOT EXISTS "${MESHEW_DIR}" OR NOT EXISTS "${MESHEW_DIR}/.git")
+        message(FATAL_ERROR
+            "[meshew] MESHEW_DIR=${MESHEW_DIR} is not a git checkout of meshew.")
+    endif()
+    if(NOT EXISTS "${CMAKE_SOURCE_DIR}/meshew.pin")
+        message(FATAL_ERROR "[meshew] meshew.pin is missing from the source root.")
+    endif()
+    file(READ "${CMAKE_SOURCE_DIR}/meshew.pin" _meshew_pin_raw)
+    string(STRIP "${_meshew_pin_raw}" MESHEW_PIN)
+    # CMake regex has no repetition quantifiers, so the 40-hex check is a
+    # length test plus a character-set test.
+    string(LENGTH "${MESHEW_PIN}" _meshew_pin_len)
+    if(NOT _meshew_pin_len EQUAL 40 OR NOT MESHEW_PIN MATCHES "^[0-9a-f]+$")
+        message(FATAL_ERROR
+            "[meshew] meshew.pin does not hold one full 40-hex commit SHA: "
+            "'${MESHEW_PIN}'")
+    endif()
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" -C "${MESHEW_DIR}" rev-parse HEAD
+        OUTPUT_VARIABLE _meshew_head OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _meshew_head_rc)
+    if(NOT _meshew_head_rc EQUAL 0)
+        message(FATAL_ERROR
+            "[meshew] could not read the HEAD of ${MESHEW_DIR}.")
+    endif()
+    if(NOT _meshew_head STREQUAL MESHEW_PIN)
+        message(FATAL_ERROR
+            "[meshew] ${MESHEW_DIR} is at ${_meshew_head}, meshew.pin says "
+            "${MESHEW_PIN}. Update the pin by pull request, or point "
+            "MESHEW_DIR at the pinned checkout.")
+    endif()
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" -C "${MESHEW_DIR}" remote get-url origin
+        OUTPUT_VARIABLE _meshew_remote OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _meshew_remote_rc)
+    if(NOT _meshew_remote_rc EQUAL 0 OR
+       NOT _meshew_remote STREQUAL "https://github.com/mestrode/meshew.git")
+        message(FATAL_ERROR
+            "[meshew] origin of ${MESHEW_DIR} is '${_meshew_remote}', "
+            "expected https://github.com/mestrode/meshew.git.")
+    endif()
+    set(MESHEW_CAPI_DIR "${MESHEW_DIR}/crates/meshew-capi")
+    set(MESHEW_STATICLIB "${MESHEW_DIR}/target/release/libmeshew_capi.a")
+    if(NOT EXISTS "${MESHEW_STATICLIB}")
+        message(FATAL_ERROR
+            "[meshew] ${MESHEW_STATICLIB} is missing. Run "
+            "tools/prepare-meshew.sh to build the pinned staticlib.")
+    endif()
+    if(NOT EXISTS "${MESHEW_CAPI_DIR}/src/tangle_mesh_fem.cpp" OR
+       NOT EXISTS "${MESHEW_CAPI_DIR}/include/tangle_mesh.h")
+        message(FATAL_ERROR
+            "[meshew] the meshew-capi mirror is incomplete in "
+            "${MESHEW_CAPI_DIR} (missing the C++ shim or the compatible "
+            "header).")
+    endif()
+    add_library(tangle_lib STATIC
+        "${MESHEW_CAPI_DIR}/src/tangle_mesh_fem.cpp"
+    )
+    # The compatible tangle_mesh.h (and the C headers behind it) come from
+    # the meshew checkout; femm-qt's own tangle/tangle_mesh.h is not on the
+    # include path in this leg, so host sources compile unchanged against
+    # the meshew surface. float256 stays internal to the mesher.
+    target_include_directories(tangle_lib PUBLIC "${MESHEW_CAPI_DIR}/include")
+    # The Rust staticlib plus the native libraries rustc reported for it
+    # (MESHEW_NATIVE_LIBS, semicolon-separated, from the initial cache).
+    if(MESHEW_NATIVE_LIBS)
+        target_link_libraries(tangle_lib PUBLIC
+            "${MESHEW_STATICLIB}" ${MESHEW_NATIVE_LIBS})
+    else()
+        target_link_libraries(tangle_lib PUBLIC "${MESHEW_STATICLIB}")
+    endif()
+    target_compile_options(tangle_lib PRIVATE -Wall
+        -Wno-unused-variable -Wno-sign-compare -Wno-write-strings
+    )
+    # MIT notice for the linked Rust artifact: a copy of the pinned
+    # checkout's LICENSE lands in the build tree; install() and the macOS
+    # bundle consume that copy (the fallback leg has no meshew to credit).
+    configure_file("${MESHEW_DIR}/LICENSE" "${CMAKE_BINARY_DIR}/LICENSE-meshew" COPYONLY)
+    message(STATUS
+        "Mesher backend: meshew (pin ${MESHEW_PIN}) from ${MESHEW_DIR}")
+endif()
 
 # Shared compiler options for CLI solvers
 set(SOLVER_WARNINGS -Wall -Wno-unused-variable -Wno-unused-but-set-variable
@@ -522,6 +633,12 @@ install(FILES
         "${CMAKE_SOURCE_DIR}/LICENSE-MIT"
         "${CMAKE_SOURCE_DIR}/LICENSE-GPL"
         DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+
+# meshew's MIT notice, copied into the build tree by the meshew leg of the
+# tangle_lib block above. The tangle fallback leg never creates it; OPTIONAL
+# keeps a fallback install working.
+install(FILES "${CMAKE_BINARY_DIR}/LICENSE-meshew"
+        DESTINATION "${CMAKE_INSTALL_DOCDIR}" OPTIONAL)
 foreach(_lic
         "NOTICE-Qt.txt"
         # NOT QT-THIRD-PARTY-NOTICES.txt: it credits the code inside Qt

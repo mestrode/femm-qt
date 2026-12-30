@@ -64,10 +64,24 @@ if [ -n "$missing" ]; then
     exit 1
 fi
 
+# ---- Mesher backend ---------------------------------------------------
+# The default mesher is meshew, the Rust port of tangle: tools/prepare-meshew.sh
+# builds the pinned meshew-capi staticlib (see meshew.pin) and writes
+# build/meshew-cache.cmake, which the configure step below consumes with
+# `cmake -C`. FEMM_TANGLE=ON builds the vendored tangle/ fallback instead and
+# needs no Rust, no meshew checkout and no helper run. See docs/linux-build.pdf.
+if [ "${FEMM_TANGLE:-}" = "ON" ]; then
+    echo "Mesher backend: tangle (vendored fallback, FEMM_TANGLE=ON)"
+    MESHER_CACHE_OPT="-DFEMM_TANGLE=ON"
+else
+    bash tools/prepare-meshew.sh
+    MESHER_CACHE_OPT="-C meshew-cache.cmake"
+fi
+
 # ---- Configure -------------------------------------------------------
 mkdir -p build
 cd build
-cmake .. -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake .. -G Ninja -DCMAKE_BUILD_TYPE=Release ${MESHER_CACHE_OPT}
 
 # ---- Build -----------------------------------------------------------
 ninja
