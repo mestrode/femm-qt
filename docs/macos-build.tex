@@ -65,6 +65,31 @@ Follow the post-install instructions to add Homebrew to your \texttt{PATH}.
 brew install cmake ninja
 \end{lstlisting}
 
+\subsection{Rust (for the default mesher)}
+
+The default mesher is meshew, the Rust port of tangle.  femm-qt builds the
+pinned \texttt{meshew-capi} static library with cargo, so the default build
+also needs a Rust toolchain: install rustup (\url{https://rustup.rs} or
+\texttt{brew install rustup}).  The exact toolchain channel is read from the
+pinned checkout's \texttt{rust-toolchain.toml}; no Rust version is
+configured by hand.
+
+\texttt{macos\_build.sh} runs \texttt{tools/prepare-meshew.sh}, which clones
+the pinned commit into \texttt{../meshew} beside the femm-qt checkout on
+first use, builds the static library, and writes
+\texttt{build/meshew-cache.cmake}, which the CMake configure step consumes.
+An existing checkout is only verified (canonical remote and the commit
+pinned in \texttt{meshew.pin}), never modified.  The pin is updated only by
+pull requests, with the new full commit SHA and a green meshew CI run for
+that commit.  The bundle carries the linked artifact's MIT notice as
+\texttt{LICENSE-meshew.txt} in \texttt{Contents/Resources}.
+
+To build the vendored tangle fallback instead --- no Rust and no meshew
+checkout required --- run:
+\begin{lstlisting}
+FEMM_TANGLE=ON ./macos_build.sh
+\end{lstlisting}
+
 \subsection{Qt 6}
 
 Install Qt~6 via Homebrew:

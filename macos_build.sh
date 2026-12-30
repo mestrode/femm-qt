@@ -134,6 +134,20 @@ if [ "$QT_FLAVOUR" = homebrew ]; then
     echo "    official Qt (FEMM_QT=official) for anything you intend to ship."
 fi
 
+# ---- Mesher backend ---------------------------------------------------
+# The default mesher is meshew, the Rust port of tangle: tools/prepare-meshew.sh
+# builds the pinned meshew-capi staticlib (see meshew.pin) and writes
+# build/meshew-cache.cmake, which the configure step below consumes with
+# `cmake -C`. FEMM_TANGLE=ON builds the vendored tangle/ fallback instead and
+# needs no Rust, no meshew checkout and no helper run. See docs/macos-build.pdf.
+if [ "${FEMM_TANGLE:-}" = "ON" ]; then
+    echo "Mesher backend: tangle (vendored fallback, FEMM_TANGLE=ON)"
+    MESHER_CACHE_OPT="-DFEMM_TANGLE=ON"
+else
+    bash tools/prepare-meshew.sh
+    MESHER_CACHE_OPT="-C meshew-cache.cmake"
+fi
+
 # ---- Configure -------------------------------------------------------
 mkdir -p build
 # Switching Qt with a build directory in place is not a reconfigure CMake
@@ -149,7 +163,8 @@ if [ -f build/CMakeCache.txt ] && ! grep -q "^Qt6_DIR:PATH=$QT_PREFIX/" build/CM
 fi
 cd build
 cmake .. -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_PREFIX" \
-         -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_MIN" -DFEMM_MACOS_MIN="$MACOS_MIN"
+         -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_MIN" -DFEMM_MACOS_MIN="$MACOS_MIN" \
+         ${MESHER_CACHE_OPT}
 
 # ---- Build -----------------------------------------------------------
 ninja
@@ -683,6 +698,12 @@ copy_license ../lua/luasocket-1.0/COPYRIGHT      LuaSocket-COPYRIGHT.txt
 copy_license ../micropython/LICENSE.micropython  LICENSE-MicroPython.txt
 copy_license ../micropython/ulab/LICENSE         LICENSE-ulab.txt
 copy_license ../third_party/bdwgc/LICENSE       LICENSE-bdwgc.txt
+# meshew's MIT notice, copied into the build tree by CMake's meshew leg
+# (build/LICENSE-meshew). The tangle fallback builds no meshew and carries
+# no meshew notice.
+if [ "${FEMM_TANGLE:-}" != "ON" ] && [ -f LICENSE-meshew ]; then
+    copy_license LICENSE-meshew                  LICENSE-meshew.txt
+fi
 # QT-THIRD-PARTY-NOTICES.txt credits the third-party code compiled INTO the Qt
 # frameworks and plugins in this bundle. It is generated from THIS Qt's SBOM
 # and THIS bundle's files, never copied: the Mac Qt contains different code

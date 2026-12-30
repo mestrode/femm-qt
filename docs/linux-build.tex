@@ -52,6 +52,30 @@ sudo apt install build-essential cmake ninja-build git
 \end{lstlisting}
 This provides \texttt{g++}, \texttt{cmake}, \texttt{ninja}, and \texttt{git}.
 
+\subsection{The Mesher: meshew (default) or tangle (fallback)}
+
+The default mesher is meshew, the Rust port of tangle.  femm-qt builds the
+pinned \texttt{meshew-capi} static library with cargo, so the default build
+also needs a Rust toolchain: install rustup (\url{https://rustup.rs}).  The
+exact toolchain channel is read from the pinned checkout's
+\texttt{rust-toolchain.toml}; no Rust version is configured by hand.
+
+\texttt{linux\_build.sh} runs \texttt{tools/prepare-meshew.sh}, which clones
+the pinned commit into \texttt{../meshew} beside the femm-qt checkout on
+first use, builds the static library, and writes
+\texttt{build/meshew-cache.cmake}, which the CMake configure step consumes.
+An existing checkout is only verified (canonical remote and the commit
+pinned in \texttt{meshew.pin}), never modified.  The pin is updated only by
+pull requests, with the new full commit SHA and a green meshew CI run for
+that commit.  The MIT notice of the linked meshew artifact is copied to
+\texttt{build/LICENSE-meshew} and installed with the other license texts.
+
+To build the vendored tangle fallback instead --- no Rust and no meshew
+checkout required --- run:
+\begin{lstlisting}
+FEMM_TANGLE=ON ./linux_build.sh
+\end{lstlisting}
+
 \subsection{Qt 6}
 
 Install the Qt~6 development libraries:

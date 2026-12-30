@@ -11,7 +11,7 @@ on:
 
 jobs:
   build:
-    name: ${{ matrix.os }}
+    name: ${{ matrix.os }} ${{ matrix.backend }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -19,6 +19,9 @@ jobs:
         os:
           - ubuntu-24.04
           - macos-26
+        backend:
+          - meshew
+          - tangle
     defaults:
       run:
         shell: bash
@@ -36,18 +39,59 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install cmake ninja qt@6
 
-      - name: Configure Linux
-        if: runner.os == 'Linux'
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release 2>&1 | tee configure.log
+      # Meshew legs only. The tangle legs deliberately install and use no
+      # Rust: they prove the fallback needs no meshew prerequisite.
+      - name: Build the pinned meshew staticlib
+        if: matrix.backend == 'meshew'
+        run: bash tools/prepare-meshew.sh
 
-      - name: Configure macOS
-        if: runner.os == 'macOS'
+      - name: Configure Linux (meshew)
+        if: runner.os == 'Linux' && matrix.backend == 'meshew'
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -C build/meshew-cache.cmake 2>&1 | tee configure.log
+
+      - name: Configure macOS (meshew)
+        if: runner.os == 'macOS' && matrix.backend == 'meshew'
         run: |
           unset CMAKE_OSX_DEPLOYMENT_TARGET FEMM_MACOS_MIN
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt@6)" 2>&1 | tee configure.log
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -C build/meshew-cache.cmake -DCMAKE_PREFIX_PATH="$(brew --prefix qt@6)" 2>&1 | tee configure.log
+
+      - name: Configure Linux (tangle)
+        if: runner.os == 'Linux' && matrix.backend == 'tangle'
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFEMM_TANGLE=ON 2>&1 | tee configure.log
+
+      - name: Configure macOS (tangle)
+        if: runner.os == 'macOS' && matrix.backend == 'tangle'
+        run: |
+          unset CMAKE_OSX_DEPLOYMENT_TARGET FEMM_MACOS_MIN
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFEMM_TANGLE=ON -DCMAKE_PREFIX_PATH="$(brew --prefix qt@6)" 2>&1 | tee configure.log
 
       - name: Build
         run: cmake --build build --parallel
+
+      - name: Assert meshew backend
+        if: matrix.backend == 'meshew'
+        run: |
+          pin="$(tr -d '[:space:]' < meshew.pin)"
+          if ! grep -q "Mesher backend: meshew (pin $pin)" configure.log; then
+            echo 'Configure log does not record the meshew backend at the full pin.'
+            exit 1
+          fi
+          if [ ! -f "$RUNNER_TEMP/meshew/target/release/libmeshew_capi.a" ]; then
+            echo 'The meshew staticlib is missing.'
+            exit 1
+          fi
+
+      - name: Assert tangle backend
+        if: matrix.backend == 'tangle'
+        run: |
+          if ! grep -q 'Mesher backend: tangle (vendored fallback)' configure.log; then
+            echo 'Configure log does not record the tangle fallback backend.'
+            exit 1
+          fi
+          if grep -qi 'meshew' configure.log; then
+            echo 'The tangle leg must not reference meshew.'
+            exit 1
+          fi
 
       - name: Verify Linux executables
         if: runner.os == 'Linux'
