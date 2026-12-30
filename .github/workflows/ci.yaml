@@ -49,26 +49,16 @@ jobs:
       - name: Build
         run: cmake --build build --parallel
 
-      - name: Verify Linux executables
-        if: runner.os == 'Linux'
+      - name: Verify build
         run: |
           if grep -q 'Qt6 not found' configure.log; then
             echo 'Qt6 was not found; the GUI was not built.'
             exit 1
           fi
-          for exe in femm_gui femm_headless fkn belasolv hsolv csolv lua4; do
-            if [ ! -x "build/bin/$exe" ]; then
-              echo "Missing executable: build/bin/$exe"
-              exit 1
-            fi
-          done
-
-      - name: Verify macOS executables
-        if: runner.os == 'macOS'
-        run: |
-          if grep -q 'Qt6 not found' configure.log; then
-            echo 'Qt6 was not found; the GUI was not built.'
-            exit 1
+          if [ "$RUNNER_OS" = 'macOS' ]; then
+            gui="build/bin/femm_gui.app/Contents/MacOS/femm_gui"
+          else
+            gui="build/bin/femm_gui"
           fi
           for exe in femm_headless fkn belasolv hsolv csolv lua4; do
             if [ ! -x "build/bin/$exe" ]; then
@@ -76,7 +66,6 @@ jobs:
               exit 1
             fi
           done
-          gui="build/bin/femm_gui.app/Contents/MacOS/femm_gui"
           if [ ! -x "$gui" ]; then
             echo "Missing executable: $gui"
             exit 1
